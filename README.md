@@ -35,7 +35,9 @@ For debugusb mode USB 2.0-only cables like Apple includes for non-Magsafe Macboo
 Run it as root (`sudo ./macvdmtool`).
 
 ```
-Usage: ./macvdmtool <command>
+Usage: ./macvdmtool --rid RID <command> [argument]
+Options:
+  --rid RID - select the AppleHPM device with this RID (required)
 Commands:
   serial - enter serial mode on both ends
   debugusb - enter debug usb mode on the target
@@ -46,7 +48,16 @@ Commands:
   nop - do nothing
 ```
 
+Use `--rid` when the target is connected through an AppleHPM device whose RID
+is not zero. For example, `sudo ./macvdmtool --rid 1 reboot debugusb`. Decimal
+and `0x`-prefixed hexadecimal RID values are accepted.
+
 For serial mode use `/dev/cu.debug_console` on the local machine as your serial device. To use it with m1n1, `export M1N1DEVICE=/dev/cu.debug-console`.<br>
 For debugusb mode use `/dev/cu.kis-100000-ch-0` on the local machine as your serial device. To use it with m1n1, `export M1N1DEVICE=/dev/cu.kis-100000-ch-0`.
 
 For typical development, the command you want to use is `macvdmtool reboot serial` or `macvdmtool reboot debugusb`. This will reboot the target, and immediately put it back into serial or debugusb mode, with the right timing to make it work.
+
+If the target boots m1n1 with USB gadget support, use `macvdmtool --rid RID
+reboot` without a mode argument. m1n1 will expose its faster CDC ACM proxy and
+console interfaces directly; requesting `debugusb` selects the separate Apple
+KIS transport instead.

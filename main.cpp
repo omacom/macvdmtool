@@ -3,7 +3,10 @@
 
 #include "AppleHPMLib.h"
 #include "ssops.h"
+#include <cerrno>
+#include <climits>
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <unistd.h>
@@ -115,7 +118,7 @@ uint32_t GetUnlockKey()
     return (deviceName[0] << 24) | (deviceName[1] << 16) | (deviceName[2] << 8) | deviceName[3];
 }
 
-std::unique_ptr<HPMPluginInstance> FindDevice()
+std::unique_ptr<HPMPluginInstance> FindDevice(int32_t requestedRid)
 {
     std::unique_ptr<HPMPluginInstance> ret;
 
@@ -150,11 +153,10 @@ std::unique_ptr<HPMPluginInstance> FindDevice()
         CFNumberGetValue(data, kCFNumberSInt32Type, &rid);
         CFRelease(data);
 
-        // RID=0 seems to always be the right port
-        if (rid != 0)
+        if (rid != requestedRid)
             continue;
 
-        printf("Found: %s\n", pathName);
+        printf("Found RID %d: %s\n", rid, pathName);
         ret = std::make_unique<HPMPluginInstance>(device);
     }
 
@@ -304,24 +306,77 @@ int DoDFU(HPMPluginInstance &inst, int no)
     return 0;
 }
 
+void PrintUsage(const char *program)
+{
+    printf("Usage: %s --rid RID <command> [argument]\n", program);
+    printf("Options:\n");
+    printf("  --rid RID - select the AppleHPM device with this RID (required)\n");
+    printf("Commands:\n");
+    printf("  serial - enter serial mode on both ends\n");
+    printf("  debugusb - enter debugusb mode on the target\n");
+    printf("  reboot - reboot the target\n");
+    printf("  reboot serial - reboot the target and enter serial mode\n");
+    printf("  reboot debugusb - reboot the target and enter debugusb mode\n");
+    printf("  dfu - put the target into DFU mode\n");
+    printf("  nop - do nothing\n");
+}
+
+int32_t ParseRid(const char *value)
+{
+    if (!value || !*value)
+        throw failure("--rid requires a non-negative integer");
+
+    errno = 0;
+    char *end;
+    long rid = strtol(value, &end, 0);
+    if (errno == ERANGE || *end != '\0' || rid < 0 || rid > INT32_MAX)
+        throw failure("Invalid --rid value (expected a non-negative 32-bit integer)");
+
+    return static_cast<int32_t>(rid);
+}
+
 int main2(int argc, char **argv)
 {
-    if (argc < 2) {
-        printf("Usage: %s <command>\n", argv[0]);
-        printf("Commands:\n");
-        printf("  serial - enter serial mode on both ends\n");
-        printf("  debugusb - enter debugusb mode on the target\n");
-        printf("  reboot - reboot the target\n");
-        printf("  reboot serial - reboot the target and enter serial mode\n");
-        printf("  reboot debugusb - reboot the target and enter debugusb mode\n");
-        printf("  dfu - put the target into DFU mode\n");
-        printf("  nop - do nothing\n");
+    int32_t rid = 0;
+    bool ridSpecified = false;
+    std::vector<std::string> positional;
+
+    for (int i = 1; i < argc; i++) {
+        std::string argument = argv[i];
+        std::string value;
+        if (argument == "--rid") {
+            if (i + 1 >= argc)
+                throw failure("--rid requires a value");
+            value = argv[++i];
+        } else if (argument.compare(0, 6, "--rid=") == 0) {
+            value = argument.substr(6);
+        } else if (argument.compare(0, 2, "--") == 0) {
+            throw failure(("Unknown option: " + argument).c_str());
+        } else {
+            positional.push_back(argument);
+            continue;
+        }
+
+        if (ridSpecified)
+            throw failure("--rid may only be specified once");
+        rid = ParseRid(value.c_str());
+        ridSpecified = true;
+    }
+
+    if (positional.empty() || positional.size() > 2) {
+        PrintUsage(argv[0]);
         return 1;
     }
 
+    if (!ridSpecified)
+        throw failure("--rid is required");
+
+    if (geteuid() != 0)
+        throw failure("Root privileges are required; run macvdmtool with sudo");
+
     uint32_t key = GetUnlockKey();
 
-    auto inst = FindDevice();
+    auto inst = FindDevice(rid);
     int no = 0;
 
     auto t = inst->readRegister(no, 0x3f);
@@ -350,11 +405,8 @@ int main2(int argc, char **argv)
             throw failure("Failed to enter DBMa mode");
     }
 
-    std::string cmd = argv[1];
-    std::string arg = "";
-
-    if (argc >= 3)
-        arg = argv[2];
+    std::string cmd = positional[0];
+    std::string arg = positional.size() == 2 ? positional[1] : "";
 
     if (cmd == "serial")
         return DoSerial(*inst, no);
